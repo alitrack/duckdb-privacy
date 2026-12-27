@@ -666,6 +666,8 @@ fn register_all(reg: &impl Registrar) -> Result<(), ExtensionError> {
             ScalarFunctionBuilder::new("privacy")
                 .param(TypeId::Varchar)
                 .returns(TypeId::Varchar)
+                // Constant JSON can request fresh unseeded noise on every row.
+                .volatile()
                 .function(fn_privacy),
         )?;
 

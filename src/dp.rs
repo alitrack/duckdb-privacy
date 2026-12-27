@@ -19,27 +19,42 @@ fn scale_of(p: &Value) -> f64 {
     f_opt(p, "scale").or_else(|| f_opt(p, "b")).unwrap_or(1.0)
 }
 
-/// Wall-clock seconds — the fallback seed when the caller supplies none.
-pub fn clock_seed() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(1)
-}
-
 /// Park-Miller leaks its seed into the first output: x1 = 16807*seed, so a
 /// small seed yields a first draw that is heavily correlated with the seed and
 /// biased toward one side. Warming up first throws that correlation away —
 /// determinism per seed is preserved, the bias is not.
 const WARMUP: usize = 12;
 
-/// One RNG for a whole data chunk, warmed up and ready to be advanced once per
-/// row. Re-seeding per row is what made an unsseeded query add *identical*
-/// noise to every row in the same second, which is both useless and unsafe.
-pub fn stream_rng(seed: Option<i64>) -> Rng {
-    let mut r = Rng::new(seed.unwrap_or_else(clock_seed));
-    r.warm(WARMUP);
-    r
+/// Explicit seeds retain the original reproducible stream. Unseeded calls
+/// share rand's advancing thread-local stream across DuckDB vector boundaries.
+pub enum Noise {
+    Seeded(Rng),
+    Fresh(rand::rngs::ThreadRng),
+}
+
+impl Noise {
+    fn laplace(&mut self, scale: f64) -> f64 {
+        use rand::RngExt;
+        match self {
+            Self::Seeded(rng) => rng.laplace(scale),
+            Self::Fresh(rng) => {
+                // Open01 excludes the singular endpoints of the inverse CDF.
+                let u = rng.sample::<f64, _>(rand::distr::Open01) - 0.5;
+                -u.signum() * scale * (-2.0 * u.abs()).ln_1p()
+            }
+        }
+    }
+}
+
+pub fn stream_rng(seed: Option<i64>) -> Noise {
+    match seed {
+        Some(seed) => {
+            let mut rng = Rng::new(seed);
+            rng.warm(WARMUP);
+            Noise::Seeded(rng)
+        }
+        None => Noise::Fresh(rand::rng()),
+    }
 }
 
 /// op='dp_count' → "123" (integer string)
@@ -56,7 +71,7 @@ pub fn dp_count(p: &Value) -> String {
 }
 
 /// Noisy count, drawn from a caller-owned RNG so one chunk can stream draws.
-pub fn dp_count_draw(rng: &mut Rng, true_count: f64, sensitivity: f64, epsilon: f64) -> String {
+pub fn dp_count_draw(rng: &mut Noise, true_count: f64, sensitivity: f64, epsilon: f64) -> String {
     let v = true_count + rng.laplace(sensitivity / epsilon);
     format!("{}", (v + 0.5).floor() as i64)
 }
@@ -75,7 +90,7 @@ pub fn dp_sum(p: &Value) -> String {
 }
 
 /// Noisy sum, drawn from a caller-owned RNG.
-pub fn dp_sum_draw(rng: &mut Rng, true_sum: f64, sensitivity: f64, epsilon: f64) -> String {
+pub fn dp_sum_draw(rng: &mut Noise, true_sum: f64, sensitivity: f64, epsilon: f64) -> String {
     let v = true_sum + rng.laplace(sensitivity / epsilon);
     format!("{:.2}", v)
 }
@@ -95,7 +110,7 @@ pub fn dp_mean(p: &Value) -> String {
 
 /// Noisy mean, drawn from a caller-owned RNG.
 pub fn dp_mean_draw(
-    rng: &mut Rng,
+    rng: &mut Noise,
     true_sum: f64,
     true_count: f64,
     range: f64,
@@ -118,7 +133,7 @@ pub fn laplace(p: &Value) -> String {
 }
 
 /// One Laplace draw at `scale`, formatted for SQL output.
-pub fn laplace_draw(rng: &mut Rng, scale: f64) -> String {
+pub fn laplace_draw(rng: &mut Noise, scale: f64) -> String {
     format!("{:.6}", rng.laplace(scale))
 }
 

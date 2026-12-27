@@ -696,6 +696,7 @@ dependencies = [
  "generic-array",
  "libduckdb-sys",
  "quack-rs",
+ "rand",
  "regex",
 ]
 

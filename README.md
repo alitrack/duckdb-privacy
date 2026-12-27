@@ -98,33 +98,23 @@ known Park-Miller values, and per-seed determinism.
 
 ## Noise semantics (read this before using `laplace` / `dp_*`)
 
-- **A draw is fresh per row.** The noise functions are registered as volatile, so
-  DuckDB cannot constant-fold them: `SELECT laplace(2) FROM t` produces a
-  different draw for every row even though the argument never changes. (Without
-  the volatile flag DuckDB evaluates the function once and repeats that single
-  draw for the whole result set, which silently collapses any per-row noise.)
-- **Rows in one query draw from one advancing stream**, not from a per-row
-  re-seed. Re-seeding per row used to make every row in the same wall-clock
-  second receive the *identical* value.
-- **An explicit seed makes the draw reproducible** — `laplace(2, 42)` is the same
-  value every time, on every row. Use a seed for tests, not for production noise;
-  when you need per-row noise, omit it.
-- **The stream is warmed up before the first draw.** The Park-Miller LCG emits
-  `x1 = 16807*seed` as its first output, which correlated the first draw so
-  strongly with the seed that small or adjacent seeds produced one-sided noise
-  (an empirical check over seeds 0..20000 returned *zero* positive draws, bias
-  ≈ -2.16·scale). That bug voids the ε-DP guarantee, since Laplace noise must be
-  centred on zero. Values are therefore deterministic per seed but **not**
-  numerically identical to the Lua reference.
+- Unseeded noise uses `rand`'s thread-local generator. Each worker advances
+  its stream across DuckDB chunks and calls. The SQL noise functions and
+  `privacy(json)` are volatile so constant arguments still draw per row.
+  Rounded counts and sums can coincide.
+- Explicit seeds retain the warmed Park-Miller sequence for reproducible
+  tests. `laplace(2, 42)` repeats the same value on every row. Omit the seed
+  for fresh noise.
+- Rust callers should obtain the new `dp::Noise` handle from `dp::stream_rng`
+  for the `*_draw` helpers. The old `clock_seed` helper has been removed.
 
 ## Honest boundaries (carried over from the Lua lib)
 
 - `dp_*` mechanisms are **Laplace-based** (sensitivity 1 for count/mean, max|value|
   for sum). They are not calibrated for Gaussian or RDP composition.
-- The PRNG is a 31-bit Park-Miller LCG: empirically the Laplace draw over 10^6
-  samples lands at std ≈ 2.87 for a nominal `2√2 = 2.828` and P(x>0) ≈ 0.50, i.e.
-  ~1–2% lattice deviation. Fine for reportable aggregates; do not treat the
-  stream as cryptographic randomness.
+- Seeded noise uses a predictable 31-bit generator. Never use seeded draws
+  for privacy protection. Fresh randomness alone does not establish a formal
+  differential privacy guarantee for this implementation.
 - `kanon` is **simplified Mondrian** (equal-weight range/prefix split), not a
   full recursive partitioner; `kanon_report` measures the result, it does not
   guarantee feasibility.

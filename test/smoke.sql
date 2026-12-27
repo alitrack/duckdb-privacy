@@ -12,6 +12,22 @@ LOAD 'privacy.duckdb_extension';
 -- ── DP: structural invariants (PRNG stream position is not pinned) ──
 SELECT dp_count(1000, 0.01) IS NOT NULL AS dp_count_runs;
 
+-- Materialize volatile expressions once. Rounded noise may coincide, but
+-- a whole repeated vector or folded JSON expression must fail the test.
+WITH draws AS MATERIALIZED (
+  SELECT i, laplace(1.0) AS l, dp_count(100) AS c, dp_sum(100.0, 1.0) AS s,
+         privacy('{"op":"laplace","scale":1}') AS j, laplace(1.0, 42) AS fixed
+  FROM range(5000) t(i)
+)
+SELECT CASE WHEN count(*) = 2952
+    AND count(*) FILTER (WHERE a.l <> b.l) > 2000
+    AND count(*) FILTER (WHERE a.c <> b.c) > 1000
+    AND count(*) FILTER (WHERE a.s <> b.s) > 2000
+    AND count(*) FILTER (WHERE a.j <> b.j) > 2000
+    AND count(DISTINCT a.fixed) = 1
+  THEN true ELSE error('repeated noise or unstable explicit seed') END AS fresh_chunks
+FROM draws a JOIN draws b ON b.i = a.i + 2048;
+
 -- laplace b=2: symmetric distribution over many draws.
 -- The 2nd argument is a seed, so it must vary per row — a constant seed makes
 -- every row return the identical value and the symmetry check is meaningless.
